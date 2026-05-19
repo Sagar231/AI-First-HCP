@@ -1,0 +1,19 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html, body, #root {
+  height: 100%;
+  font-family: 'Inter', system-ui, sans-serif;
+  background: #f7f7f9;
+  color: #1f2937;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Read-only form vibe: inputs LOOK normal but cursor signals you can't type */
+.ai-driven input:read-only,
+.ai-driven textarea:read-only,
+.ai-driven select:disabled {
+  background-color: #ffffff;
+  cursor: default;
+}

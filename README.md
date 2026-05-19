@@ -9,14 +9,23 @@ The user **never types into the form on the left** — everything is filled in b
 | Frontend     | React 18 + Vite + Redux Toolkit + TailwindCSS + Google Inter font |
 | Backend      | FastAPI + SQLAlchemy + SQLite (swap to Postgres/MySQL via env)    |
 | Agent        | **LangGraph** `StateGraph` with `ToolNode`                        |
-| LLM          | **Groq `llama-3.3-70b-versatile`** via `langchain-groq`           |
-| Tools (5)    | log_interaction, edit_interaction, search_hcp, suggest_follow_ups, save_interaction |
+| LLM          | **Groq `llama-3.1-8b-instant`** via `langchain-groq`              |
+| Tools (5)    | log_interaction, edit_interaction, schedule_follow_up, suggest_follow_ups, save_interaction |
 
-> **LLM note:** the assignment doc named `gemma2-9b-it`, but Groq decommissioned that model on
-> **2025-10-08** ([Groq deprecation page](https://console.groq.com/docs/deprecations)) — requests
-> to it now return `model_decommissioned`. This project uses `llama-3.3-70b-versatile`, which the
-> spec explicitly lists as an acceptable alternative ("you may also consider llama-3.3-70b-versatile
-> for context"). Override with `GROQ_MODEL` in `.env` if you'd like to try a different Groq model.
+> **LLM note (important).** The assignment doc named `gemma2-9b-it` as the primary model and
+> `llama-3.3-70b-versatile` as the listed alternative ("for context"). Both have issues today:
+>
+> - `gemma2-9b-it` was **decommissioned by Groq on 2025-10-08**
+>   ([deprecation page](https://console.groq.com/docs/deprecations)) — requests now return
+>   `model_decommissioned`.
+> - `llama-3.3-70b-versatile` works, but burns through Groq's free-tier daily token cap
+>   (100k TPD) in a handful of demo runs, and intermittently emits malformed tool calls
+>   that Groq rejects with `tool_use_failed`.
+>
+> So we default to **`llama-3.1-8b-instant`** — Groq's documented drop-in replacement for
+> `gemma2-9b-it`: same parameter class, same "instant" tier, same tool-call API, much higher
+> rate limits, and far more reliable tool-call formatting. To run the spec's named alternative
+> instead, set `GROQ_MODEL=llama-3.3-70b-versatile` in `backend/.env`.
 
 ---
 
@@ -88,7 +97,7 @@ Open the URL Vite prints (default `http://localhost:5173`).
 running conversation and the current form state. The FastAPI route invokes a compiled
 LangGraph (`agent → tools → collect → agent`) that:
 
-1. Calls `ChatGroq(model=GROQ_MODEL)` — default `llama-3.3-70b-versatile` — bound with all 5 tools.
+1. Calls `ChatGroq(model=GROQ_MODEL)` — default `llama-3.1-8b-instant` — bound with all 5 tools.
 2. Lets the LLM decide which tool(s) to call and with what arguments (this is where the
    extraction happens — the LLM fills the tool's typed Python args from natural language).
 3. Tools return `{patch: {...}}` payloads that get merged into a single `form_patch`.
@@ -105,8 +114,8 @@ the assistant — matching the assignment's hard rule.
 | --- | --------------------- | -------------------------------------------------------------------- | --------- |
 | 1   | `log_interaction`     | LLM extracts HCP name, date, sentiment, materials, etc. → form patch | ✅ spec   |
 | 2   | `edit_interaction`    | LLM patches ONLY the fields mentioned in a correction prompt         | ✅ spec   |
-| 3   | `search_hcp`          | DB lookup by name/specialty                                          | added     |
-| 4   | `suggest_follow_ups`  | Generates the "AI Suggested Follow-ups" list at the bottom of the form | added   |
+| 3   | `schedule_follow_up`  | Commits to a specific date for the next visit; writes to Follow-up Actions | added |
+| 4   | `suggest_follow_ups`  | Brainstorms 2-4 next-best-action options as clickable links          | added     |
 | 5   | `save_interaction`    | Persists the current interaction to the DB                           | added     |
 
 ---
@@ -115,7 +124,7 @@ the assistant — matching the assignment's hard rule.
 
 1. **Log Interaction** — `"Today I met with Dr. Smith and discussed Product X efficacy. The sentiment was positive and I shared the brochure."`
 2. **Edit Interaction** — `"Sorry, the name was actually Dr. John and the sentiment was negative."`
-3. **Search HCP** — `"Find oncologists in our database."`
+3. **Schedule Follow-up** — `"Schedule a follow-up next Tuesday at 2pm to discuss pricing."`
 4. **Suggest Follow-ups** — `"Suggest some follow-ups for this interaction."`
 5. **Save Interaction** — `"Save this interaction."`
 
@@ -123,13 +132,16 @@ the assistant — matching the assignment's hard rule.
 
 ## Notes for the reviewer
 
-- **LLM model deviation from the spec:** the assignment named `gemma2-9b-it`, but Groq
-  decommissioned that model on **2025-10-08** (see [Groq's deprecation page](https://console.groq.com/docs/deprecations)).
-  Any request to `gemma2-9b-it` now returns `model_decommissioned`. We use
-  `llama-3.3-70b-versatile` — which the assignment doc explicitly lists as an alternative
-  ("you may also consider llama-3.3-70b-versatile for context") and which Groq still serves.
-  Override via `GROQ_MODEL` in `.env` if you prefer the lighter `llama-3.1-8b-instant`
-  (Groq's official replacement for Gemma 2 9B).
+- **LLM:** `llama-3.1-8b-instant` — see the LLM note near the top of this README for the full
+  reasoning chain (gemma2 decommissioned → 70B rate-limited and emits malformed tool calls →
+  8B-instant is Groq's documented replacement for gemma2). Override with `GROQ_MODEL` in `.env`.
+- **Graceful Groq errors:** `/chat` catches Groq's `RateLimitError`, `tool_use_failed`, and
+  `model_decommissioned` failures and surfaces them as a one-line message in the chat panel
+  instead of a raw stack trace — see `backend/app/routers/chat.py`.
+- **One-tool-per-turn guardrail:** in addition to the system prompt instructing "at most one tool
+  per user message", the agent re-invokes the LLM **without tool bindings** once any tool has run
+  this turn. That forces a plain-text reply (e.g., a summary of search results) instead of letting
+  the model chain another tool call.
 - **Database** is SQLite for zero-setup. Swap to Postgres/MySQL by changing `DATABASE_URL` in `.env`; the SQLAlchemy models are portable.
 - The `.env` file is NOT checked in. Copy `.env.example` and add your own Groq key.
 - No human-written code: this project was generated with Claude as required by the spec.
